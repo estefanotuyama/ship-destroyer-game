@@ -1,47 +1,53 @@
 Projeto: Bateria Antiaérea Concorrente
 -------------------------------------
 
-Visão geral
+Visão Geral
 -----------
-Jogo mínimo em C que mostra uma bateria antiaérea enfrentando naves invasoras. SDL2 cuida da janela, entrada e renderização simples; pthreads + semáforos POSIX garantem a coordenação entre carregador, jogador e física.
+Jogo em C que simula uma bateria antiaérea. SDL2 é usado para a interface gráfica e entrada, enquanto pthreads gerencia a concorrência. A arquitetura adota um modelo de **uma thread por entidade**, onde cada alvo e foguete tem seu próprio ciclo de vida. A sincronização entre o carregador de munição (produtor) e o jogador (consumidor) é feita com um mutex e variáveis de condição.
 
-Threads utilizadas
+Threads Utilizadas
 ------------------
-1. **Main (SDL)**
-   - Inicializa SDL2.
-   - Lê teclado (W/Q/E/A/D, setas e Espaço), ajustando a direção do disparo.
-   - Consome o primeiro lançador carregado (`launcher_fire_slot`) e tenta disparar um foguete; o HUD reflete munição por meio de um contador atômico (`readyRockets`).
-   - Desenha base, lançadores, naves e foguetes com primitivas SDL; tubes dos lançadores mudam de cor conforme carregados/vazios.
-   - Encerra o jogo ao detectar ESC/quit ou ao receber o sinal das outras threads.
+1. **Thread Principal (Main/SDL)**
+   - Inicializa o SDL e gerencia a janela.
+   - Processa a entrada do teclado (ESC para sair, teclas de direção e Espaço para atirar).
+   - Renderiza a cena a cada quadro, desenhando a base, alvos e foguetes.
+   - É responsável por **liberar a memória** das entidades (`Alvo` e `Foguete`) marcadas como inativas (`ativo = false`).
+   - Coordena o encerramento do jogo.
 
-2. **Loader**
-   - Produtor do padrão produtor/consumidor.
-   - Enquanto o jogo estiver ativo: `sem_wait(slotsLivres)` → dorme `reload_ms` → chama `launcher_load_next`, incrementa `readyRockets` e faz `sem_post(foguetesProntos)`.
-   - Usa um wrapper para `sem_open` no macOS, garantindo compatibilidade onde `sem_init` é deprecado.
+2. **`thread_carregador`**
+   - Atua como o **produtor** no padrão produtor-consumidor.
+   - Em loop, aguarda um slot de lançamento ficar disponível (via `pthread_cond_wait` na `cond_slot_livre`), simula um tempo de recarga e, ao carregar um foguete, sinaliza que a munição está pronta (via `pthread_cond_signal` na `cond_foguete_pronto`).
 
-3. **Spawner**
-   - Gera até `m` naves. Para cada ciclo, escolhe uma das `ALIEN_LANES` posições horizontais pré-definidas, insere no array fixo de naves (`aliens[]`) protegido pelo mutex e aguarda um pequeno intervalo.
+3. **`thread_gerador_alvos`**
+   - Gera o número total de alvos (`modo.total`) em intervalos regulares.
+   - A cada ciclo, cria uma nova entidade `Alvo` e destaca (detaches) uma `thread_alvo` para gerenciá-la.
 
-4. **Updater**
-   - Executa a física com passo fixo (~16 ms).
-   - Move naves verticalmente, marca chegadas ao cruzar o solo e incrementa o contador protegido.
-   - Move foguetes, verifica colisões simples (AABB) contra naves e contabiliza abatidas.
-   - Remove entidades inativas, verifica condições de vitória/derrota e sinaliza a parada do jogo.
+4. **`thread_alvo`**
+   - Cada instância desta thread controla um único alvo.
+   - Move o alvo verticalmente para baixo.
+   - Se o alvo atinge o solo (`NIVEL_SOLO`), sua flag `ativo` é definida como `false`, o contador `chegadas` é incrementado, e a thread termina.
+
+5. **`thread_foguete`**
+   - Cada instância controla um único foguete.
+   - Move o foguete em sua trajetória.
+   - Verifica continuamente se há colisão com algum alvo ativo. Em caso de colisão, marca tanto o foguete quanto o alvo como inativos (`ativo = false`), incrementa o contador `acertos`, e a thread encerra.
+   - Também verifica as condições de vitória ou derrota após uma colisão.
 
 Sincronização
 -------------
-- **Semáforos** (`slotsLivres`, `foguetesProntos`): controlam simultaneamente o número de lançadores (`k`) e o fluxo de foguetes prontos; `readyRockets` mantém o valor exibido no HUD.
-- **Mutex único** (`mEntities`): protege arrays fixos `aliens[]`, `rockets[]`, `launchers_loaded[]` e contadores agregados.
-- **Flags atômicas**: `running` determina se o jogo continua; `readyRockets` acompanha a munição carregada.
+- **Mutex e CVs (Produtor/Consumidor)**: `pc_mutex`, `cond_slot_livre` e `cond_foguete_pronto` controlam o fluxo de munição. `foguetes_carregados` é o contador compartilhado.
+- **Mutex de Entidades**: `g_mutex_entidades` protege o acesso concorrente aos vetores de ponteiros `alvos` e `foguetes`, bem como aos contadores `nAlvos`, `nFoguetes`, `acertos`, `chegadas` e `gerados`.
+- **Flag Atômica**: `executando` é uma flag global que sinaliza o estado do jogo para todas as threads.
 
-Dados principais
+Dados Principais
 ----------------
-- `Alien` e `Rocket` usam arrays fixos (`MAX_ALIENS`, `MAX_ROCKETS`).
-- `launchers_loaded[MAX_LAUNCHERS]` representa os slots físicos; `k` define quantos são utilizados em cada dificuldade.
-- Direções pré-definidas (`DIRS[5]`) convertem o índice atual em vetor unitário.
-- `Mode` mantém parâmetros de cada dificuldade (slots, recarga, total de naves, velocidade).
+- `Alvo` e `Foguete` são estruturas alocadas dinamicamente (`malloc`) e contêm um `pthread_t tid` e uma flag `bool ativo`.
+- `alvos[MAX_ALVOS]` e `foguetes[MAX_FOGUETES]` são vetores de ponteiros para as entidades ativas.
+- `Modo` define os parâmetros de cada nível de dificuldade (slots, tempo de recarga, etc.).
 
 Encerramento
 ------------
-- Quando vitória (≥ 50% abatidas) ou derrota (> 50% chegaram) ocorre, o updater define o resultado, sinaliza `running = 0` e as outras threads finalizam.
-- A thread principal realiza `pthread_join` em loader/spawner/updater, destrói semáforos/mutex e encerra SDL antes de imprimir o resumo final no console.
+- A condição de vitória (`acertos`) ou derrota (`chegadas`) é verificada nas threads de entidade.
+- Quando uma condição é atendida, a flag `executando` é definida como 0.
+- As threads em loop (`carregador`, `gerador_alvos`, etc.) detectam a mudança na flag `executando` e encerram de forma limpa.
+- A thread principal aguarda o término das threads `carregador` e `gerador_alvos` com `pthread_join` antes de fechar o SDL e exibir o resultado final.

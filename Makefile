@@ -27,7 +27,7 @@ SDL_LIBS := -lSDL2
 $(warning Não foi possível obter SDL2 libs automaticamente. Usando -lSDL2 como padrão.)
 endif
 
-CFLAGS := -Wall -Wextra -Wpedantic -std=c11 -D_POSIX_C_SOURCE=200809L -Isrc $(SDL_CFLAGS) -pthread
+CFLAGS := -Wall -Wextra -Wpedantic -std=c11 -g -D_POSIX_C_SOURCE=200809L -Isrc $(SDL_CFLAGS) -pthread
 LDFLAGS := $(SDL_LIBS) -pthread
 
 $(TARGET): $(OBJS)
@@ -37,10 +37,19 @@ $(BUILD_DIR)/%.o: $(SRC_DIR)/%.c
 	@mkdir -p $(BUILD_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-.PHONY: clean run
+.PHONY: clean run facil medio dificil
 
 run: $(TARGET)
 	./$(TARGET) $(ARGS)
+
+facil: $(TARGET)
+	./$(TARGET) --mode=facil
+
+medio: $(TARGET)
+	./$(TARGET) --mode=medio
+
+dificil: $(TARGET)
+	./$(TARGET) --mode=dificil
 
 clean:
 	rm -rf $(BUILD_DIR) $(TARGET)

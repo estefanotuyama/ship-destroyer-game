@@ -6,7 +6,7 @@ Implementação compacta do jogo da bateria antiaérea em C, usando SDL2 para ja
 
 ```
 src/
-  game.h       # constantes, tipos, variáveis globais e protótipos
+  jogo.h       # constantes, tipos, variáveis globais e protótipos
   logic.c      # estado compartilhado, semáforos e threads loader/spawner/physics
   main.c       # SDL (input/render), HUD e coordenação das threads
 /docs

@@ -1,40 +1,44 @@
-# Arquitetura do jogo
+# Arquitetura do Jogo
 
 ## Visão Geral
-Jogo implementado em C com SDL2 para renderização/entrada e pthreads + semáforos POSIX para concorrência. O objetivo é destacar o padrão produtor/consumidor: o carregador repõe foguetes, o jogador consome quando atira, e a física garante vitória/derrota conforme o enunciado.
+O jogo é implementado em C, utilizando SDL2 para renderização e entrada, e pthreads para concorrência. A arquitetura foi refatorada de um modelo centralizado para um design de **uma thread por entidade**, onde cada alvo e foguete gerencia seu próprio ciclo de vida. O padrão produtor-consumidor (carregador/jogador) foi implementado com um mutex e duas variáveis de condição.
 
 ## Threads
-- **Main**: inicializa SDL, trata teclado, altera a direção atual, tenta disparar foguetes, atualiza o título da janela e desenha naves/foguetes. Também coordena o encerramento ao definir `running = 0` e aguardar os `pthread_join`.
-- **Loader**: enquanto há slots livres, aguarda `sem_wait(slotsLivres)`, dorme `reload_ms` e faz `sem_post(foguetesProntos)`. Para automaticamente quando o jogo termina.
-- **Spawner**: gera até `m` naves. A cada iteração escolhe `x` aleatório, insere no vetor fixo de naves (protegido por mutex) e dorme um intervalo constante.
-- **Updater**: executa a física. Move naves verticalmente, move foguetes segundo a direção selecionada no momento do disparo, aplica colisão retângulo vs retângulo, contabiliza abatidas/chegadas, remove entidades inativas via swap-delete e verifica condições de vitória/derrota.
+- **Main**: é responsável por inicializar o SDL, tratar a entrada do teclado, coordenar o início e o fim do jogo, e renderizar a cena. Além disso, a thread principal agora é responsável por **liberar a memória** de entidades que se tornam inativas (`ativo = false`).
+- **`thread_carregador`**: atua como o produtor. Em um loop, aguarda um slot de lançamento ficar vago (sinalizado pela CV `cond_slot_livre`), simula um tempo de recarga com `SDL_Delay`, e então carrega um novo foguete, sinalizando a CV `cond_foguete_pronto`.
+- **`thread_gerador_alvos`**: gera um número pré-definido de alvos em intervalos de tempo. A cada iteração, cria e destaca uma nova `thread_alvo`.
+- **`thread_alvo`**: cada alvo possui sua própria thread, que o move verticalmente para baixo. Se o alvo atinge o solo, sua flag `ativo` é marcada como `false` e a thread encerra.
+- **`thread_foguete`**: cada foguete também possui sua própria thread. Ela atualiza a posição do foguete e verifica colisões com todos os alvos ativos. Se uma colisão ocorre, as flags `ativo` de ambos (foguete e alvo) são marcadas como `false`, e as threads correspondentes encerram. Esta thread também verifica as condições de vitória ou derrota.
 
 ## Sincronização
-- **Semáforos**: `slotsLivres` (inicia com `k`) e `foguetesProntos` (inicia em 0) implementam o fluxo produtor/consumidor entre loader e jogador. Um contador atômico (`readyRockets`) mantém o valor exibido no HUD. Há um wrapper pequeno para usar `sem_open` no macOS quando `sem_init` não está disponível.
-- **Mutex**: `mEntities` protege os arrays fixos `aliens[]` e `rockets[]`, bem como os contadores `nAliens`, `nRockets`, `hits`, `arrivals` e `spawned`.
-- **Flags atômicas**: `running` (estado global) e `readyRockets` (munição pronta exibida no HUD).
+- **Mutex e Variáveis de Condição**:
+  - `pc_mutex`, `cond_slot_livre`, e `cond_foguete_pronto` gerenciam o padrão produtor-consumidor. O `pc_mutex` protege o contador `foguetes_carregados`.
+- **Mutex Global de Entidades**:
+  - `g_mutex_entidades` protege o acesso aos vetores de ponteiros `alvos` e `foguetes`, bem como os contadores associados (`nAlvos`, `nFoguetes`, `acertos`, etc.). Ele garante que a criação, remoção e verificação de entidades sejam atômicas.
+- **Flags Atômicas**:
+  - `executando`: uma flag global que sinaliza para todas as threads se o jogo está em execução. É definida como `0` para terminar o jogo.
 
 ## Estruturas Principais
-- `Alien { float x, y; }` e `Rocket { float x, y, vx, vy; }` com tamanhos fixos `MAX_ALIENS` e `MAX_ROCKETS` (256 cada). Remoção usa swap-delete (`arr[i] = arr[--count]`).
-- `Mode` define os parâmetros de cada dificuldade: `slots`, `reload_ms`, `total`, `alien_speed`.
-- `Dir` armazena vetores unitários das cinco direções possíveis; o disparo usa uma tabela para converter índice -> `(vx, vy)`.
+- `Alvo { float x, y; pthread_t tid; bool ativo; }`
+- `Foguete { float x, y, vx, vy; pthread_t tid; bool ativo; }`
+- As entidades são alocadas dinamicamente (`malloc`) e rastreadas através de vetores de ponteiros (`Alvo*[]`, `Foguete*[]`). A flag `ativo` controla o ciclo de vida da entidade e sua thread. A remoção da memória é feita pela thread principal.
 
 ## Fluxo de Disparo
-1. Jogador pressiona `Espaço`.
-2. Main thread faz `sem_trywait(foguetesProntos)`.
-3. Em sucesso: consome o primeiro lançador carregado, cria foguete na respectiva posição da base com velocidade alinhada à direção atual, insere no vetor protegido por mutex e faz `sem_post(slotsLivres)` liberando o lançador.
-4. Em falha: nenhum foguete disponível → nada acontece.
+1. O jogador pressiona `Espaço`.
+2. A thread principal (consumidor) bloqueia `pc_mutex` e verifica se `foguetes_carregados > 0`.
+3. Se sim, decrementa o contador, sinaliza `cond_slot_livre` para o carregador e libera o mutex.
+4. Com a confirmação de que um foguete pode ser disparado, a thread principal bloqueia `g_mutex_entidades`, cria a entidade do foguete, e cria sua `thread_foguete` destacada.
 
 ## Regras de Vitória/Derrota
-- Vitória: `hits >= (total + 1) / 2` (≥ 50 % abatidas).
-- Derrota: `arrivals > total / 2` (> 50 % chegaram ao solo).
-- Updater ajusta `result` e chama `set_running(0)` para sinalizar o término ao restante das threads.
+- A verificação ocorre dentro da `thread_foguete` toda vez que um alvo é atingido, ou na `thread_alvo` quando um alvo atinge o solo.
+- **Vitória**: `acertos >= (total + 1) / 2`.
+- **Derrota**: `chegadas > total / 2`.
+- Ao atingir uma dessas condições, a flag global `executando` é definida como `0`, sinalizando o fim do jogo para todas as threads.
 
 ## Estrutura dos Arquivos
-- `src/game.h`: constantes, tipos, variáveis globais e protótipos compartilhados.
-- `src/logic.c`: implementa estado global, wrappers de semáforo e as três threads auxiliares.
-- `src/main.c`: laço SDL (input/render), criação das threads e shutdown ordenado.
-- `docs/overview.txt`: resumo textual das responsabilidades.
-- `Makefile`: build simples (usa `pkg-config`/`sdl2-config` quando disponíveis).
-
-Essa abordagem mantém todas as funcionalidades exigidas, porém com código enxuto (≈ 420 linhas) e sem alocação dinâmica ou subsistemas opcionais.
+- `src/jogo.h`: constantes, tipos, variáveis globais e protótipos.
+- `src/logic.c`: implementa o estado global e a lógica de todas as threads (`carregador`, `gerador_alvos`, `alvo`, `foguete`).
+- `src/main.c`: implementa o laço principal (SDL), tratamento de entrada, e funções de renderização.
+- `docs/architecture.md`: este arquivo.
+- `docs/overview.txt`: resumo de alto nível.
+- `Makefile`: compila o projeto.
