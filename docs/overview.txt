@@ -3,7 +3,7 @@ Projeto: Bateria Antiaérea Concorrente
 
 Visão Geral
 -----------
-Jogo em C que simula uma bateria antiaérea. SDL2 é usado para a interface gráfica e entrada, enquanto pthreads gerencia a concorrência. A arquitetura adota um modelo de **uma thread por entidade**, onde cada alvo e foguete tem seu próprio ciclo de vida. A sincronização entre o carregador de munição (produtor) e o jogador (consumidor) é feita com um mutex e variáveis de condição.
+Jogo em C que simula uma bateria antiaérea. SDL2 é usado para a interface gráfica e entrada, enquanto pthreads gerencia a concorrência. A arquitetura adota um modelo de **uma thread por entidade**, onde cada alvo e foguete tem seu próprio ciclo de vida em uma thread *joinable*. A sincronização entre o carregador de munição (produtor) e o jogador (consumidor) é feita com um mutex e variáveis de condição.
 
 Threads Utilizadas
 ------------------
@@ -11,7 +11,7 @@ Threads Utilizadas
    - Inicializa o SDL e gerencia a janela.
    - Processa a entrada do teclado (ESC para sair, teclas de direção e Espaço para atirar).
    - Renderiza a cena a cada quadro, desenhando a base, alvos e foguetes.
-   - É responsável por **liberar a memória** das entidades (`Alvo` e `Foguete`) marcadas como inativas (`ativo = false`).
+   - É responsável por **liberar os recursos** das entidades (`Alvo` e `Foguete`). Ela faz isso aguardando o término da thread da entidade (`pthread_join`) e liberando a memória (`free`) após a thread sinalizar que terminou.
    - Coordena o encerramento do jogo.
 
 2. **`thread_carregador`**
@@ -20,17 +20,17 @@ Threads Utilizadas
 
 3. **`thread_gerador_alvos`**
    - Gera o número total de alvos (`modo.total`) em intervalos regulares.
-   - A cada ciclo, cria uma nova entidade `Alvo` e destaca (detaches) uma `thread_alvo` para gerenciá-la.
+   - A cada ciclo, cria uma nova entidade `Alvo` e uma `thread_alvo` (joinable) para gerenciá-la.
 
 4. **`thread_alvo`**
    - Cada instância desta thread controla um único alvo.
    - Move o alvo verticalmente para baixo.
-   - Se o alvo atinge o solo (`NIVEL_SOLO`), sua flag `ativo` é definida como `false`, o contador `chegadas` é incrementado, e a thread termina.
+   - Se o alvo atinge o solo (`NIVEL_SOLO`), sua flag `ativo` é definida como `false` e a thread se prepara para terminar, sinalizando à thread principal que pode ser liberada.
 
 5. **`thread_foguete`**
    - Cada instância controla um único foguete.
    - Move o foguete em sua trajetória.
-   - Verifica continuamente se há colisão com algum alvo ativo. Em caso de colisão, marca tanto o foguete quanto o alvo como inativos (`ativo = false`), incrementa o contador `acertos`, e a thread encerra.
+   - Verifica continuamente se há colisão com algum alvo ativo. Em caso de colisão, marca tanto o foguete quanto o alvo como inativos (`ativo = false`), incrementa o contador `acertos`, e a thread se prepara para terminar.
    - Também verifica as condições de vitória ou derrota após uma colisão.
 
 Sincronização
@@ -41,7 +41,7 @@ Sincronização
 
 Dados Principais
 ----------------
-- `Alvo` e `Foguete` são estruturas alocadas dinamicamente (`malloc`) e contêm um `pthread_t tid` e uma flag `bool ativo`.
+- `Alvo` e `Foguete` são estruturas alocadas dinamicamente (`malloc`) e contêm `pthread_t tid`, `bool ativo` e uma flag `bool reap` para sinalizar que a thread terminou.
 - `alvos[MAX_ALVOS]` e `foguetes[MAX_FOGUETES]` são vetores de ponteiros para as entidades ativas.
 - `Modo` define os parâmetros de cada nível de dificuldade (slots, tempo de recarga, etc.).
 
@@ -50,4 +50,4 @@ Encerramento
 - A condição de vitória (`acertos`) ou derrota (`chegadas`) é verificada nas threads de entidade.
 - Quando uma condição é atendida, a flag `executando` é definida como 0.
 - As threads em loop (`carregador`, `gerador_alvos`, etc.) detectam a mudança na flag `executando` e encerram de forma limpa.
-- A thread principal aguarda o término das threads `carregador` e `gerador_alvos` com `pthread_join` antes de fechar o SDL e exibir o resultado final.
+- A thread principal aguarda o término das threads `carregador` e `gerador_alvos` com `pthread_join`. Durante a execução e antes de finalizar, a thread principal também faz o `join` das threads de entidades que terminaram para liberar seus recursos.

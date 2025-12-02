@@ -63,7 +63,7 @@ void reiniciar_estado(void){
     }
     nAlvos = nFoguetes = acertos = chegadas = gerados = 0;
     pthread_mutex_unlock(&g_mutex_entidades);
-    
+
     // Zera o contador de foguetes.
     pthread_mutex_lock(&pc_mutex);
     foguetes_carregados = 0;
@@ -136,6 +136,7 @@ Alvo* adicionar_alvo(float x){
     a->x = x;
     a->y = 0.0f;
     a->ativo = true;
+    a->reap = false; // Inicializa a flag de "reap" para indicar que a thread ainda está ativa.
     alvos[nAlvos++] = a;
     return a;
 }
@@ -150,6 +151,7 @@ Foguete* adicionar_foguete(float x, float y, float vx, float vy){
     f->vx = vx;
     f->vy = vy;
     f->ativo = true;
+    f->reap = false; // Inicializa a flag de "reap" para indicar que a thread ainda está ativa.
     foguetes[nFoguetes++] = f;
     return f;
 }
@@ -202,7 +204,7 @@ void *thread_carregador(void *arg){
             foguetes_carregados++;
             pthread_cond_signal(&cond_foguete_pronto);
         }
-        
+
         pthread_mutex_unlock(&pc_mutex);
     }
     return NULL;
@@ -218,7 +220,7 @@ void *thread_gerador_alvos(void *arg){
     while (atomic_load(&executando) && gerados < modo.total) {
         int pista = rand_r(&seed) % PISTAS_ALVOS;
         float spawnX = pista * passoPista;
-        
+
         pthread_mutex_lock(&g_mutex_entidades);
         if (gerados < modo.total) {
             Alvo* a = adicionar_alvo(spawnX);
@@ -226,7 +228,6 @@ void *thread_gerador_alvos(void *arg){
                 gerados++;
                 // Cria uma thread dedicada para este novo alvo.
                 pthread_create(&a->tid, NULL, thread_alvo, a);
-                pthread_detach(a->tid); // A thread se limpará sozinha ao terminar.
             }
         }
         pthread_mutex_unlock(&g_mutex_entidades);
@@ -252,10 +253,11 @@ void *thread_alvo(void *arg) {
                 chegadas++;       // Incrementa o contador de invasores.
             }
             pthread_mutex_unlock(&g_mutex_entidades);
-            break; 
+            break;
         }
         SDL_Delay(16); // Aproximadamente 60 FPS.
     }
+    a->reap = true; // Sinaliza que a thread terminou e o recurso pode ser liberado.
     return NULL;
 }
 
@@ -285,17 +287,17 @@ void *thread_foguete(void *arg) {
                     a->ativo = false; // Desativa o alvo.
                     f->ativo = false; // Desativa o foguete.
                     acertos++;        // Incrementa o placar.
-                    break; 
+                    break;
                 }
             }
         }
-        
+
         // Verifica condições de vitória ou derrota.
         bool vitoria = acertos >= (modo.total + 1) / 2;
         bool derrota = chegadas > modo.total / 2;
-        
+
         pthread_mutex_unlock(&g_mutex_entidades);
-        
+
         // Se o jogo acabou, define a flag global para encerrar tudo.
         if ((vitoria || derrota) && resultado == RESULTADO_NENHUM) {
             resultado = vitoria ? RESULTADO_VITORIA : RESULTADO_DERROTA;
@@ -303,5 +305,6 @@ void *thread_foguete(void *arg) {
         }
         SDL_Delay(16);
     }
+    f->reap = true; // Sinaliza que a thread terminou e o recurso pode ser liberado.
     return NULL;
 }

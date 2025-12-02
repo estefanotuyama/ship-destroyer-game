@@ -56,6 +56,7 @@ typedef struct {
     float x, y;
     pthread_t tid;          // ID da thread que controla este alvo.
     bool ativo;             // `false` se o alvo foi destruído ou saiu da tela.
+    bool reap;              // `true` se a thread do alvo terminou e o recurso está pronto para ser liberado.
 } Alvo;
 
 // Representa um foguete (projétil do jogador).
@@ -63,6 +64,7 @@ typedef struct {
     float x, y, vx, vy;     // Posição e velocidade (vetor de movimento).
     pthread_t tid;          // ID da thread que controla este foguete.
     bool ativo;             // `false` se o foguete colidiu ou saiu da tela.
+    bool reap;              // `true` se a thread do foguete terminou e o recurso está pronto para ser liberado.
 } Foguete;
 
 // Enum para registrar o estado final do jogo.
@@ -90,8 +92,8 @@ extern pthread_mutex_t g_mutex_entidades;
 
 // --- Produtor/Consumidor (Recarga de Mísseis) ---
 extern pthread_mutex_t pc_mutex;            // Mutex para o sistema de recarga.
-extern pthread_cond_t cond_slot_livre;      // CV para sinalizar que um slot de lançamento está livre.
-extern pthread_cond_t cond_foguete_pronto;  // CV para sinalizar que um foguete foi carregado.
+extern pthread_cond_t cond_slot_livre;      // para para sinalizar que um slot de lançamento está livre.
+extern pthread_cond_t cond_foguete_pronto;  // para sinalizar que um foguete foi carregado.
 extern int foguetes_carregados;             // Quantidade de foguetes prontos para disparar.
 
 // --- Vetores de Entidades e Estado do Jogo ---

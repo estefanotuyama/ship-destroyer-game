@@ -73,9 +73,10 @@ static void desenhar_cena(SDL_Renderer *renderer)
     REQ0_SDL(SDL_SetRenderDrawColor(renderer, 230, 210, 120, 255));
     for (int i = nFoguetes -1; i >= 0; --i) {
         Foguete* f = foguetes[i];
-        if (!f->ativo) {
-            remover_foguete(i); // Remove da memória se estiver inativo.
-        } else {
+        if (f->reap) { // Se a thread do foguete terminou, faz o join e libera a memória.
+            pthread_join(f->tid, NULL);
+            remover_foguete(i);
+        } else if (f->ativo) { // Apenas desenha se o foguete ainda estiver ativo.
             SDL_Rect rect = {(int)f->x, (int)f->y, (int)FOGUETE_L, (int)FOGUETE_A};
             REQ0_SDL(SDL_RenderFillRect(renderer, &rect));
         }
@@ -85,9 +86,10 @@ static void desenhar_cena(SDL_Renderer *renderer)
     REQ0_SDL(SDL_SetRenderDrawColor(renderer, 210, 50, 50, 255));
     for (int i = nAlvos -1; i >= 0; --i) {
         Alvo* a = alvos[i];
-        if (!a->ativo) {
-            remover_alvo(i); // Remove da memória se estiver inativo.
-        } else {
+        if (a->reap) { // Se a thread do alvo terminou, faz o join e libera a memória.
+            pthread_join(a->tid, NULL);
+            remover_alvo(i);
+        } else if (a->ativo) { // Apenas desenha se o alvo ainda estiver ativo.
             SDL_Rect rect = {(int)a->x, (int)a->y, (int)ALVO_L, (int)ALVO_A};
             REQ0_SDL(SDL_RenderFillRect(renderer, &rect));
         }
@@ -161,7 +163,6 @@ static void tentar_disparar(void) {
     // Se tudo deu certo, cria a thread que vai controlar o foguete.
     if (f) {
         pthread_create(&f->tid, NULL, thread_foguete, f);
-        pthread_detach(f->tid);
     }
 }
 
